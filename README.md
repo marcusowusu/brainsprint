@@ -19,3 +19,7 @@ The app and its question bank work without YouTube or other third-party services
 - Input length/type validation, parameterised SQLite queries and escaped text rendering.
 
 The leaderboard is local to the device/server running the app; it is not a shared online service.
+
+## Render deployment
+
+Use `gunicorn app:app` as the Render Start Command. The app binds to `0.0.0.0` and reads the port from Render's `PORT` environment variable.
