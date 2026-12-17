@@ -22,7 +22,7 @@ The leaderboard is local to the device/server running the app; it is not a share
 
 ## Visitor log and admin
 
-Visitor logs store the entered name, subject, page, request IP, device, browser user agent, optional score and Africa/Accra timestamp. City, country and region are saved as `Unknown`; visitor IP addresses are not sent to an external geolocation service. A short notice on the homepage explains that visit data is logged.
+Visitor logs are created only after a quiz score is saved. They store the entered name, subject, device, score and Africa/Accra timestamp; IP address, location and browser user-agent data are not stored. Repeated finishes by the same name for the same subject within five minutes update the existing visitor row. Startup migration removes unfinished and duplicate legacy rows.
 
 Set the `ADMIN_PASSWORD` environment variable before deploying to enable `/admin`. The admin page uses HTTP Basic Authentication with username `admin`; do not commit the password to the repository. The page supports name search and subject filtering.
 

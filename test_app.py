@@ -42,7 +42,7 @@ class QuizAppTests(unittest.TestCase):
         self.assertIn('property="og:title"', html)
         self.assertIn('property="og:description"', html)
         self.assertIn('property="og:url"', html)
-        self.assertIn("We log name, city and time to improve BrainSprint.", html)
+        self.assertNotIn("store your IP address", html)
 
         sitemap = self.client.get("/sitemap.xml")
         self.assertEqual(sitemap.status_code, 200)
@@ -86,62 +86,118 @@ class QuizAppTests(unittest.TestCase):
         self.assertNotIn("one bright mind", html)
         self.assertNotIn("Small steps.", html)
 
-    def test_visit_logging_uses_forwarded_ip_and_stores_score_and_local_time(self):
-        response = self.client.post(
-            "/api/log-visit",
-            json={
-                "name": "Ama Mensah",
-                "subject": "rme",
-                "page": "/",
-                "score": 8,
-            },
-            headers={
-                "X-Forwarded-For": "198.51.100.23, 10.0.0.4",
-                "User-Agent": "Mozilla/5.0 (Android 14; Mobile)",
-            },
-        )
-        self.assertEqual(response.status_code, 201)
-        self.assertTrue(response.get_json()["saved"])
+    def test_visit_is_logged_only_when_score_saves_and_repeated_finish_updates_row(self):
+        self.client.get("/")
+        self.client.get("/api/quiz/maths")
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM visits").fetchone()[0], 0)
+
+        questions = self.client.get("/api/quiz/maths").get_json()["questions"]
+        for attempt_number in range(2):
+            answers = []
+            for index, question in enumerate(questions):
+                option_id = question["answer"]
+                if attempt_number == 1 and index == 0:
+                    option_id = next(
+                        option["id"]
+                        for option in question["options"]
+                        if option["id"] != question["answer"]
+                    )
+                answers.append(
+                    {"questionId": question["id"], "optionId": option_id}
+                )
+            response = self.client.post(
+                "/api/attempts",
+                json={
+                    "studentName": "Ama Mensah",
+                    "school": "",
+                    "className": "",
+                    "subjectId": "maths",
+                    "timeSeconds": 90,
+                    "answers": answers,
+                },
+                headers={"User-Agent": "Mozilla/5.0 (Android 14; Mobile)"},
+            )
+            self.assertEqual(response.status_code, 201)
 
         with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
-            row = connection.execute(
+            rows = connection.execute(
+                "SELECT name, subject, device, score FROM visits"
+            ).fetchall()
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(visits)")
+            }
+        self.assertEqual(rows, [("Ama Mensah", "maths", "Mobile", 9)])
+        self.assertEqual(
+            columns, {"id", "name", "subject", "device", "score", "created_at"}
+        )
+
+    def test_startup_migration_removes_incomplete_and_duplicate_visitor_rows(self):
+        database = str(Path(self.temp_dir.name) / "legacy.sqlite3")
+        with closing(sqlite3.connect(database)) as connection:
+            connection.execute(
                 """
-                SELECT name, subject, page, ip_address, city, country, region,
-                       device, score, created_at
-                FROM visits WHERE id = ?
+                CREATE TABLE visits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    subject TEXT NOT NULL DEFAULT '',
+                    page TEXT NOT NULL DEFAULT '',
+                    ip_address TEXT NOT NULL,
+                    city TEXT NOT NULL DEFAULT 'Unknown',
+                    country TEXT NOT NULL DEFAULT 'Unknown',
+                    region TEXT NOT NULL DEFAULT 'Unknown',
+                    device TEXT NOT NULL DEFAULT 'Unknown',
+                    user_agent TEXT NOT NULL DEFAULT '',
+                    score INTEGER,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.executemany(
+                """
+                INSERT INTO visits (name, subject, ip_address, score, created_at)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (response.get_json()["id"],),
-            ).fetchone()
-        self.assertEqual(row[:4], ("Ama Mensah", "rme", "/", "198.51.100.23"))
-        self.assertEqual(row[4:7], ("Unknown", "Unknown", "Unknown"))
-        self.assertEqual(row[7:9], ("Mobile", 8))
-        self.assertIn("+00:00", row[9])
+                [
+                    ("Ama", "maths", "198.51.100.20", 8, "2026-12-17T20:40:00+00:00"),
+                    ("Ama", "maths", "198.51.100.20", None, "2026-12-17T20:41:00+00:00"),
+                    ("Ama", "maths", "198.51.100.20", "-", "2026-12-17T20:42:00+00:00"),
+                    ("Ama", "maths", "198.51.100.20", 9, "2026-12-17T20:44:00+00:00"),
+                ],
+            )
+            connection.commit()
 
-    def test_visit_logging_falls_back_to_remote_ip_and_rejects_bad_scores(self):
-        response = self.client.post(
-            "/api/log-visit",
-            json={"name": "Kofi", "subject": "maths"},
-            environ_base={"REMOTE_ADDR": "203.0.113.8"},
+        migrated_app = create_app(
+            {
+                "TESTING": True,
+                "DATABASE": database,
+                "ADMIN_PASSWORD": "test-admin-password",
+            }
         )
-        self.assertEqual(response.status_code, 201)
-        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
-            address = connection.execute(
-                "SELECT ip_address FROM visits WHERE id = ?",
-                (response.get_json()["id"],),
-            ).fetchone()[0]
-        self.assertEqual(address, "203.0.113.8")
-
-        invalid = self.client.post(
-            "/api/log-visit",
-            json={"name": "Kofi", "score": 11},
+        with closing(sqlite3.connect(migrated_app.config["DATABASE"])) as connection:
+            rows = connection.execute(
+                "SELECT name, subject, device, score, created_at FROM visits"
+            ).fetchall()
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(visits)")
+            }
+        self.assertEqual(
+            rows, [("Ama", "maths", "Unknown", 9, "2026-12-17T20:44:00+00:00")]
         )
-        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(
+            columns, {"id", "name", "subject", "device", "score", "created_at"}
+        )
 
     def test_admin_requires_password_and_filters_visits(self):
-        self.client.post(
-            "/api/log-visit",
-            json={"name": "<Ama>", "subject": "rme", "score": 9},
-        )
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            connection.execute(
+                """
+                INSERT INTO visits (name, subject, device, score, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                ("<Ama>", "rme", "Mobile", 9, "2026-12-17T20:47:01+00:00"),
+            )
+            connection.commit()
         unauthorized = self.client.get("/admin")
         self.assertEqual(unauthorized.status_code, 401)
         self.assertIn("Basic", unauthorized.headers["WWW-Authenticate"])
@@ -155,6 +211,11 @@ class QuizAppTests(unittest.TestCase):
         self.assertIn("&lt;Ama&gt;", html)
         self.assertIn("RME", html)
         self.assertIn("Search by name", html)
+        self.assertIn("17 Dec 2026, 8:47 PM", html)
+        self.assertNotIn("City, Country", html)
+        self.assertNotIn("IP", html)
+        self.assertNotIn("Location is shown as Unknown", html)
+        self.assertEqual(html.count("<th>"), 5)
 
     def test_all_six_subjects_have_twenty_questions_and_serve_ten_per_quiz(self):
         subjects = self.client.get("/api/subjects").get_json()

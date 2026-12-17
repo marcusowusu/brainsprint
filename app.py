@@ -1,4 +1,3 @@
-import ipaddress
 import json
 import os
 import re
@@ -22,6 +21,7 @@ from flask import (
 
 ROOT = Path(__file__).resolve().parent
 QUESTION_FILE = ROOT / "static" / "questions.json"
+ACCRA_TIMEZONE = timezone(timedelta(0), name="Africa/Accra")
 SUBJECTS = {
     "maths": {"name": "Mathematics", "icon": "∑", "color": "violet"},
     "english": {"name": "English Language", "icon": "Aa", "color": "coral"},
@@ -84,18 +84,13 @@ def initialize_database(database):
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 subject TEXT NOT NULL DEFAULT '',
-                page TEXT NOT NULL DEFAULT '',
-                ip_address TEXT NOT NULL,
-                city TEXT NOT NULL DEFAULT 'Unknown',
-                country TEXT NOT NULL DEFAULT 'Unknown',
-                region TEXT NOT NULL DEFAULT 'Unknown',
                 device TEXT NOT NULL DEFAULT 'Unknown',
-                user_agent TEXT NOT NULL DEFAULT '',
-                score INTEGER,
+                score INTEGER NOT NULL,
                 created_at TEXT NOT NULL
             );
             """
         )
+        migrate_visits(connection)
         with QUESTION_FILE.open(encoding="utf-8") as file:
             question_sets = json.load(file)
         if set(question_sets) != set(SUBJECTS):
@@ -122,6 +117,100 @@ def initialize_database(database):
                 )
 
 
+def migrate_visits(connection):
+    columns = {
+        row["name"] for row in connection.execute("PRAGMA table_info(visits)")
+    }
+    expected_columns = {"id", "name", "subject", "device", "score", "created_at"}
+    if columns == expected_columns:
+        return
+
+    legacy_rows = connection.execute(
+        "SELECT * FROM visits ORDER BY created_at, id"
+    ).fetchall()
+    connection.execute("DROP TABLE IF EXISTS visits_new")
+    connection.execute(
+        """
+        CREATE TABLE visits_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            subject TEXT NOT NULL DEFAULT '',
+            device TEXT NOT NULL DEFAULT 'Unknown',
+            score INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
+    valid_rows = []
+    for row in legacy_rows:
+        if row["score"] is None or str(row["score"]).strip() in ("", "-"):
+            continue
+        try:
+            score = int(row["score"])
+            created_at = datetime.fromisoformat(row["created_at"])
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= score <= 10:
+            continue
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        valid_rows.append((created_at.astimezone(timezone.utc), row, score))
+    valid_rows.sort(key=lambda item: (item[0], item[1]["id"]))
+
+    kept_rows = []
+    latest_by_key = {}
+    for created_at, row, score in valid_rows:
+        key = (row["name"].casefold(), row["subject"])
+        previous = latest_by_key.get(key)
+        if previous is not None and created_at - previous[0] <= timedelta(minutes=5):
+            kept_rows.remove(previous[1])
+        copied_row = (
+            row["id"],
+            row["name"],
+            row["subject"] or "",
+            row["device"] or "Unknown",
+            score,
+            row["created_at"],
+        )
+        kept_rows.append(copied_row)
+        latest_by_key[key] = (created_at, copied_row)
+
+    connection.executemany(
+        """
+        INSERT INTO visits_new (id, name, subject, device, score, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        kept_rows,
+    )
+    connection.execute("DROP TABLE visits")
+    connection.execute("ALTER TABLE visits_new RENAME TO visits")
+
+
+def device_from_user_agent(user_agent):
+    lowered_agent = user_agent.lower()
+    if any(marker in lowered_agent for marker in ("ipad", "tablet", "kindle")):
+        return "Tablet"
+    if any(marker in lowered_agent for marker in ("mobile", "iphone", "android")):
+        return "Mobile"
+    return "Desktop" if user_agent else "Unknown"
+
+
+def format_accra_datetime(value):
+    visit_time = datetime.fromisoformat(value)
+    if visit_time.tzinfo is None:
+        visit_time = visit_time.replace(tzinfo=timezone.utc)
+    local_time = visit_time.astimezone(ACCRA_TIMEZONE)
+    hour = local_time.strftime("%I").lstrip("0") or "12"
+    return "{} {}, {}:{} {}".format(
+        local_time.day,
+        local_time.strftime("%b %Y"),
+        hour,
+        local_time.strftime("%M"),
+        local_time.strftime("%p"),
+    )
+
+
 def create_app(test_config=None):
     app = Flask(__name__)
     app.config.from_mapping(
@@ -136,62 +225,6 @@ def create_app(test_config=None):
     @app.get("/")
     def home():
         return render_template("index.html")
-
-    @app.post("/api/log-visit")
-    def log_visit():
-        payload = request.get_json(silent=True)
-        if not isinstance(payload, dict):
-            return jsonify(error="Please send visitor details as JSON."), 400
-        try:
-            name = clean_text(payload.get("name"), "Name", 40, True)
-            subject = clean_text(payload.get("subject", ""), "Subject", 80)
-            page = clean_text(payload.get("page", ""), "Page", 160)
-            score = payload.get("score")
-            if score is not None and (
-                isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 10
-            ):
-                raise ValueError("Score must be a whole number from 0 to 10.")
-        except ValueError as error:
-            return jsonify(error=str(error)), 400
-
-        forwarded_for = request.headers.get("X-Forwarded-For", "")
-        ip_address = "Unknown"
-        for candidate in (forwarded_for.split(",", 1)[0].strip(), request.remote_addr or ""):
-            if not candidate:
-                continue
-            try:
-                ip_address = str(ipaddress.ip_address(candidate))
-                break
-            except ValueError:
-                continue
-
-        user_agent = request.headers.get("User-Agent", "")[:512]
-        lowered_agent = user_agent.lower()
-        if any(marker in lowered_agent for marker in ("ipad", "tablet", "kindle")):
-            device = "Tablet"
-        elif any(marker in lowered_agent for marker in ("mobile", "iphone", "android")):
-            device = "Mobile"
-        elif user_agent:
-            device = "Desktop"
-        else:
-            device = "Unknown"
-
-        # Ghana uses GMT year-round; avoid depending on OS-installed timezone data.
-        accra_time = datetime.now(timezone(timedelta(0), name="Africa/Accra")).isoformat(
-            timespec="seconds"
-        )
-        with connect(app.config["DATABASE"]) as connection:
-            cursor = connection.execute(
-                """
-                INSERT INTO visits
-                (name, subject, page, ip_address, city, country, region, device,
-                 user_agent, score, created_at)
-                VALUES (?, ?, ?, ?, 'Unknown', 'Unknown', 'Unknown', ?, ?, ?, ?)
-                """,
-                (name, subject, page, ip_address, device, user_agent, score, accra_time),
-            )
-            visit_id = cursor.lastrowid
-        return jsonify(id=visit_id, saved=True), 201
 
     @app.get("/admin")
     def admin():
@@ -216,8 +249,7 @@ def create_app(test_config=None):
         if subject_filter not in ("", *SUBJECTS.keys()):
             return jsonify(error="Choose a valid subject filter."), 400
         query = """
-            SELECT name, subject, page, ip_address, city, country, region, device,
-                   score, created_at
+            SELECT name, subject, device, score, created_at
             FROM visits WHERE 1 = 1
         """
         values = []
@@ -238,6 +270,7 @@ def create_app(test_config=None):
                 subjects=SUBJECTS,
                 selected_subject=subject_filter,
                 search=search,
+                format_when=format_accra_datetime,
             )
         )
         response.headers["Cache-Control"] = "no-store"
@@ -372,6 +405,41 @@ def create_app(test_config=None):
                     json.dumps(topic_misses),
                 ),
             )
+            now = datetime.now(ACCRA_TIMEZONE)
+            created_at = now.isoformat(timespec="seconds")
+            device = device_from_user_agent(request.headers.get("User-Agent", "")[:512])
+            existing_visit = connection.execute(
+                """
+                SELECT id FROM visits
+                WHERE name = ? COLLATE NOCASE
+                  AND subject = ?
+                  AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)
+                ORDER BY julianday(created_at) DESC, id DESC
+                LIMIT 1
+                """,
+                (
+                    student_name,
+                    subject_id,
+                    (now - timedelta(minutes=5)).isoformat(timespec="seconds"),
+                    created_at,
+                ),
+            ).fetchone()
+            if existing_visit:
+                connection.execute(
+                    """
+                    UPDATE visits SET device = ?, score = ?, created_at = ?
+                    WHERE id = ?
+                    """,
+                    (device, score, created_at, existing_visit["id"]),
+                )
+            else:
+                connection.execute(
+                    """
+                    INSERT INTO visits (name, subject, device, score, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (student_name, subject_id, device, score, created_at),
+                )
         return jsonify(
             {
                 "attemptId": attempt_id,

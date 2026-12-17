@@ -46,8 +46,6 @@
             <tr>
               <th>Name</th>
               <th>When</th>
-              <th>City, Country</th>
-              <th>IP</th>
               <th>Device</th>
               <th>Subject</th>
               <th>Score</th>
@@ -57,20 +55,17 @@
             {% for visit in visits %}
               <tr>
                 <td>{{ visit.name }}</td>
-                <td>{{ visit.created_at }}</td>
-                <td>{{ visit.city }}, {{ visit.country }}</td>
-                <td>{{ visit.ip_address }}</td>
+                <td>{{ format_when(visit.created_at) }}</td>
                 <td>{{ visit.device }}</td>
                 <td>{{ subjects.get(visit.subject, {}).get('name', visit.subject or '—') }}</td>
                 <td>{{ visit.score if visit.score is not none else '—' }}</td>
               </tr>
             {% else %}
-              <tr><td class="admin-empty" colspan="7">No visits match these filters.</td></tr>
+              <tr><td class="admin-empty" colspan="5">No visits match these filters.</td></tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
-      <p class="admin-privacy">Location is shown as Unknown because visitor IPs are not sent to an external lookup service.</p>
     </section>
   </main>
 </body>
