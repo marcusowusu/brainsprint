@@ -16,6 +16,47 @@ class QuizAppTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_seo_metadata_and_crawl_routes(self):
+        home = self.client.get("/")
+        self.assertEqual(home.status_code, 200)
+        html = home.get_data(as_text=True)
+        self.assertIn(
+            "<title>BrainSprint - Free Ghana WAEC BECE Past Questions Quiz</title>",
+            html,
+        )
+        self.assertIn(
+            'name="description" content="Practice free WAEC BECE past questions for Maths, English, Science, Social, ICT, RME. Free quiz for Ghana students."',
+            html,
+        )
+        self.assertIn('property="og:title"', html)
+        self.assertIn('property="og:description"', html)
+        self.assertIn('property="og:url"', html)
+
+        sitemap = self.client.get("/sitemap.xml")
+        self.assertEqual(sitemap.status_code, 200)
+        self.assertEqual(sitemap.mimetype, "application/xml")
+        sitemap_xml = sitemap.get_data(as_text=True)
+        sitemap.close()
+        self.assertIn(
+            "https://brainsprint-quiz-app.onrender.com/",
+            sitemap_xml,
+        )
+        self.assertIn(
+            "https://brainsprint-quiz-app.onrender.com/api/subjects",
+            sitemap_xml,
+        )
+
+        robots = self.client.get("/robots.txt")
+        self.assertEqual(robots.status_code, 200)
+        self.assertEqual(robots.mimetype, "text/plain")
+        robots_text = robots.get_data(as_text=True).replace("\r\n", "\n")
+        robots.close()
+        self.assertIn("User-agent: *\nAllow: /", robots_text)
+        self.assertIn(
+            "Sitemap: https://brainsprint-quiz-app.onrender.com/sitemap.xml",
+            robots_text,
+        )
+
     def test_all_six_subjects_have_twenty_questions_and_serve_ten_per_quiz(self):
         subjects = self.client.get("/api/subjects").get_json()
         self.assertEqual(len(subjects), 6)

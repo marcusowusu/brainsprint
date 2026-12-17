@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://brainsprint-quiz-app.onrender.com/sitemap.xml

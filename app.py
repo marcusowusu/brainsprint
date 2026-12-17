@@ -6,7 +6,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_from_directory
 
 
 ROOT = Path(__file__).resolve().parent
@@ -110,6 +110,22 @@ def create_app(test_config=None):
     @app.get("/")
     def home():
         return render_template("index.html")
+
+    @app.get("/sitemap.xml")
+    def sitemap():
+        return send_from_directory(
+            str(ROOT / "public"),
+            "sitemap.xml",
+            mimetype="application/xml",
+        )
+
+    @app.get("/robots.txt")
+    def robots():
+        return send_from_directory(
+            str(ROOT / "public"),
+            "robots.txt",
+            mimetype="text/plain",
+        )
 
     @app.get("/api/subjects")
     def subjects():
