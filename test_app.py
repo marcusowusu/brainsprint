@@ -69,6 +69,23 @@ class QuizAppTests(unittest.TestCase):
             robots_text,
         )
 
+    def test_homepage_uses_the_requested_ghanaian_worksheet_copy(self):
+        response = self.client.get("/")
+        html = response.get_data(as_text=True)
+        self.assertIn(
+            "Accra • Kumasi • Tamale — Built for WAEC &amp; BECE students in Ghana",
+            html,
+        )
+        self.assertIn(
+            "WAEC &amp; BECE Past Questions. No signup. Just "
+            '<span class="highlight-word">practice</span>.',
+            html,
+        )
+        self.assertIn("Made by a student, for students.", html)
+        self.assertNotIn("READY WHEN YOU ARE", html)
+        self.assertNotIn("one bright mind", html)
+        self.assertNotIn("Small steps.", html)
+
     def test_visit_logging_uses_forwarded_ip_and_stores_score_and_local_time(self):
         response = self.client.post(
             "/api/log-visit",

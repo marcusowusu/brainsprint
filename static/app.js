@@ -1,11 +1,3 @@
-const SUBJECT_SUBTITLES = {
-  maths: "Numbers, shapes & more",
-  english: "Words, reading & grammar",
-  science: "Explore how the world works",
-  "social-studies": "Ghana, people & places",
-  ict: "Computers & digital life",
-  rme: "Values, beliefs & community"
-};
 const QUIZ_SECONDS = 2 * 60;
 const state = {
   student: {},
@@ -65,12 +57,12 @@ async function loadSubjects() {
       button.type = "button";
       button.className = "subject-button";
       button.innerHTML = `
-        <span class="subject-icon subject-${escapeText(subject.color)}">${escapeText(subject.icon)}</span>
+        <span class="subject-icon" aria-hidden="true">${escapeText(subject.icon)}</span>
         <span class="subject-info">
           <span class="subject-name">${escapeText(subject.name)}</span>
-          <span class="subject-subtitle">${escapeText(SUBJECT_SUBTITLES[subject.id] || "20-question bank · 10 per quiz")}</span>
+          <span class="subject-subtitle">Past Questions · 10 Qs · 15 min</span>
         </span>
-        <span class="subject-arrow" aria-hidden="true">→</span>`;
+        <span class="subject-arrow"><span>Start</span> <span aria-hidden="true">→</span></span>`;
       button.addEventListener("click", () => startQuiz(subject));
       grid.append(button);
     });
