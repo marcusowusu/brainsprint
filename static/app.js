@@ -101,9 +101,29 @@ function readStudentDetails() {
   };
 }
 
+function logVisit({ name, subject = "", score } = {}) {
+  const studentName = String(name || "").trim();
+  if (!studentName) return;
+  const payload = {
+    name: studentName,
+    subject,
+    page: window.location.pathname
+  };
+  if (Number.isInteger(score)) payload.score = score;
+  fetch("/api/log-visit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    keepalive: true
+  }).catch((error) => {
+    console.warn("Visitor log could not be saved.", error);
+  });
+}
+
 async function startQuiz(subject) {
   const student = readStudentDetails();
   if (!student) return;
+  logVisit({ name: student.studentName, subject: subject.id });
   clearError();
   const buttons = document.querySelectorAll(".subject-button");
   buttons.forEach((button) => { button.disabled = true; });
@@ -231,6 +251,11 @@ async function finishQuiz() {
   document.querySelector("#save-status").textContent = "";
   const result = localScore();
   const elapsed = QUIZ_SECONDS - state.secondsLeft;
+  logVisit({
+    name: state.student.studentName,
+    subject: state.subject.id,
+    score: result.score
+  });
   let saved = false;
   try {
     const response = await fetch("/api/attempts", {
@@ -358,6 +383,10 @@ document.querySelector("#leave-quiz").addEventListener("click", () => {
 document.querySelector("#back-home").addEventListener("click", (event) => {
   event.preventDefault();
   showScreen("home");
+});
+
+document.querySelector("#student-name").addEventListener("change", (event) => {
+  logVisit({ name: event.currentTarget.value });
 });
 
 loadSubjects();

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Visitor log — BrainSprint Admin</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main class="admin-shell">
+    <header class="admin-header">
+      <a class="brand" href="/">
+        <span class="brand-mark">B<span>.</span></span>
+        <span>brain<span class="brand-light">sprint</span></span>
+      </a>
+      <span class="admin-label">PRIVATE VISITOR LOG</span>
+    </header>
+    <section class="admin-card">
+      <div class="admin-title">
+        <div>
+          <span class="eyebrow">BRAINSPRINT ADMIN</span>
+          <h1>Visitor activity</h1>
+          <p>Showing the latest {{ visits|length }} of up to 500 visits.</p>
+        </div>
+      </div>
+      <form class="admin-filters" method="get" action="/admin">
+        <label>
+          <span>Search by name</span>
+          <input type="search" name="name" maxlength="40" value="{{ search }}" placeholder="Enter a name">
+        </label>
+        <label>
+          <span>Filter by subject</span>
+          <select name="subject">
+            <option value="">All subjects</option>
+            {% for subject_id, details in subjects.items() %}
+              <option value="{{ subject_id }}" {% if selected_subject == subject_id %}selected{% endif %}>{{ details.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button class="primary-button" type="submit">Apply filters</button>
+      </form>
+      <div class="admin-table-wrap">
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>When</th>
+              <th>City, Country</th>
+              <th>IP</th>
+              <th>Device</th>
+              <th>Subject</th>
+              <th>Score</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for visit in visits %}
+              <tr>
+                <td>{{ visit.name }}</td>
+                <td>{{ visit.created_at }}</td>
+                <td>{{ visit.city }}, {{ visit.country }}</td>
+                <td>{{ visit.ip_address }}</td>
+                <td>{{ visit.device }}</td>
+                <td>{{ subjects.get(visit.subject, {}).get('name', visit.subject or '—') }}</td>
+                <td>{{ visit.score if visit.score is not none else '—' }}</td>
+              </tr>
+            {% else %}
+              <tr><td class="admin-empty" colspan="7">No visits match these filters.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="admin-privacy">Location is shown as Unknown because visitor IPs are not sent to an external lookup service.</p>
+    </section>
+  </main>
+</body>
+</html>

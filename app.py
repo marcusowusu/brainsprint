@@ -1,12 +1,23 @@
+import ipaddress
 import json
 import os
 import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from hmac import compare_digest
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import (
+    Flask,
+    Response,
+    jsonify,
+    make_response,
+    render_template,
+    request,
+    send_from_directory,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -69,6 +80,20 @@ def initialize_database(database):
                 topics_json TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS visits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                subject TEXT NOT NULL DEFAULT '',
+                page TEXT NOT NULL DEFAULT '',
+                ip_address TEXT NOT NULL,
+                city TEXT NOT NULL DEFAULT 'Unknown',
+                country TEXT NOT NULL DEFAULT 'Unknown',
+                region TEXT NOT NULL DEFAULT 'Unknown',
+                device TEXT NOT NULL DEFAULT 'Unknown',
+                user_agent TEXT NOT NULL DEFAULT '',
+                score INTEGER,
+                created_at TEXT NOT NULL
+            );
             """
         )
         with QUESTION_FILE.open(encoding="utf-8") as file:
@@ -101,6 +126,7 @@ def create_app(test_config=None):
     app = Flask(__name__)
     app.config.from_mapping(
         DATABASE=str(ROOT / "instance" / "quiz.sqlite3"),
+        ADMIN_PASSWORD=os.environ.get("ADMIN_PASSWORD", ""),
         JSON_SORT_KEYS=False,
     )
     if test_config:
@@ -110,6 +136,112 @@ def create_app(test_config=None):
     @app.get("/")
     def home():
         return render_template("index.html")
+
+    @app.post("/api/log-visit")
+    def log_visit():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify(error="Please send visitor details as JSON."), 400
+        try:
+            name = clean_text(payload.get("name"), "Name", 40, True)
+            subject = clean_text(payload.get("subject", ""), "Subject", 80)
+            page = clean_text(payload.get("page", ""), "Page", 160)
+            score = payload.get("score")
+            if score is not None and (
+                isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 10
+            ):
+                raise ValueError("Score must be a whole number from 0 to 10.")
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+
+        forwarded_for = request.headers.get("X-Forwarded-For", "")
+        ip_address = "Unknown"
+        for candidate in (forwarded_for.split(",", 1)[0].strip(), request.remote_addr or ""):
+            if not candidate:
+                continue
+            try:
+                ip_address = str(ipaddress.ip_address(candidate))
+                break
+            except ValueError:
+                continue
+
+        user_agent = request.headers.get("User-Agent", "")[:512]
+        lowered_agent = user_agent.lower()
+        if any(marker in lowered_agent for marker in ("ipad", "tablet", "kindle")):
+            device = "Tablet"
+        elif any(marker in lowered_agent for marker in ("mobile", "iphone", "android")):
+            device = "Mobile"
+        elif user_agent:
+            device = "Desktop"
+        else:
+            device = "Unknown"
+
+        # Ghana uses GMT year-round; avoid depending on OS-installed timezone data.
+        accra_time = datetime.now(timezone(timedelta(0), name="Africa/Accra")).isoformat(
+            timespec="seconds"
+        )
+        with connect(app.config["DATABASE"]) as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO visits
+                (name, subject, page, ip_address, city, country, region, device,
+                 user_agent, score, created_at)
+                VALUES (?, ?, ?, ?, 'Unknown', 'Unknown', 'Unknown', ?, ?, ?, ?)
+                """,
+                (name, subject, page, ip_address, device, user_agent, score, accra_time),
+            )
+            visit_id = cursor.lastrowid
+        return jsonify(id=visit_id, saved=True), 201
+
+    @app.get("/admin")
+    def admin():
+        password = app.config["ADMIN_PASSWORD"]
+        if not password:
+            return "Admin access is not configured. Set the ADMIN_PASSWORD environment variable.", 503
+
+        credentials = request.authorization
+        if (
+            credentials is None
+            or credentials.username != "admin"
+            or not compare_digest(credentials.password or "", password)
+        ):
+            return Response(
+                "Admin login required.",
+                401,
+                {"WWW-Authenticate": 'Basic realm="BrainSprint Admin"'},
+            )
+
+        search = request.args.get("name", "").strip()[:40]
+        subject_filter = request.args.get("subject", "").strip()
+        if subject_filter not in ("", *SUBJECTS.keys()):
+            return jsonify(error="Choose a valid subject filter."), 400
+        query = """
+            SELECT name, subject, page, ip_address, city, country, region, device,
+                   score, created_at
+            FROM visits WHERE 1 = 1
+        """
+        values = []
+        if search:
+            escaped_search = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            query += " AND name LIKE ? ESCAPE '\\'"
+            values.append("%{}%".format(escaped_search))
+        if subject_filter:
+            query += " AND subject = ?"
+            values.append(subject_filter)
+        query += " ORDER BY created_at DESC, id DESC LIMIT 500"
+        with connect(app.config["DATABASE"]) as connection:
+            visits = connection.execute(query, values).fetchall()
+        response = make_response(
+            render_template(
+                "admin.html",
+                visits=visits,
+                subjects=SUBJECTS,
+                selected_subject=subject_filter,
+                search=search,
+            )
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/sitemap.xml")
     def sitemap():

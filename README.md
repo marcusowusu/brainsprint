@@ -20,6 +20,12 @@ The app and its question bank work without YouTube or other third-party services
 
 The leaderboard is local to the device/server running the app; it is not a shared online service.
 
+## Visitor log and admin
+
+Visitor logs store the entered name, subject, page, request IP, device, browser user agent, optional score and Africa/Accra timestamp. City, country and region are saved as `Unknown`; visitor IP addresses are not sent to an external geolocation service. A short notice on the homepage explains that visit data is logged.
+
+Set the `ADMIN_PASSWORD` environment variable before deploying to enable `/admin`. The admin page uses HTTP Basic Authentication with username `admin`; do not commit the password to the repository. The page supports name search and subject filtering.
+
 ## Render deployment
 
 Use `gunicorn app:app` as the Render Start Command. The app binds to `0.0.0.0` and reads the port from Render's `PORT` environment variable.

@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from app import SUBJECTS, create_app
@@ -10,7 +11,13 @@ class QuizAppTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         database = str(Path(self.temp_dir.name) / "test.sqlite3")
-        self.app = create_app({"TESTING": True, "DATABASE": database})
+        self.app = create_app(
+            {
+                "TESTING": True,
+                "DATABASE": database,
+                "ADMIN_PASSWORD": "test-admin-password",
+            }
+        )
         self.client = self.app.test_client()
 
     def tearDown(self):
@@ -35,6 +42,7 @@ class QuizAppTests(unittest.TestCase):
         self.assertIn('property="og:title"', html)
         self.assertIn('property="og:description"', html)
         self.assertIn('property="og:url"', html)
+        self.assertIn("We log name, city and time to improve BrainSprint.", html)
 
         sitemap = self.client.get("/sitemap.xml")
         self.assertEqual(sitemap.status_code, 200)
@@ -60,6 +68,76 @@ class QuizAppTests(unittest.TestCase):
             "Sitemap: https://brainsprint-quiz-app.onrender.com/sitemap.xml",
             robots_text,
         )
+
+    def test_visit_logging_uses_forwarded_ip_and_stores_score_and_local_time(self):
+        response = self.client.post(
+            "/api/log-visit",
+            json={
+                "name": "Ama Mensah",
+                "subject": "rme",
+                "page": "/",
+                "score": 8,
+            },
+            headers={
+                "X-Forwarded-For": "198.51.100.23, 10.0.0.4",
+                "User-Agent": "Mozilla/5.0 (Android 14; Mobile)",
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.get_json()["saved"])
+
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            row = connection.execute(
+                """
+                SELECT name, subject, page, ip_address, city, country, region,
+                       device, score, created_at
+                FROM visits WHERE id = ?
+                """,
+                (response.get_json()["id"],),
+            ).fetchone()
+        self.assertEqual(row[:4], ("Ama Mensah", "rme", "/", "198.51.100.23"))
+        self.assertEqual(row[4:7], ("Unknown", "Unknown", "Unknown"))
+        self.assertEqual(row[7:9], ("Mobile", 8))
+        self.assertIn("+00:00", row[9])
+
+    def test_visit_logging_falls_back_to_remote_ip_and_rejects_bad_scores(self):
+        response = self.client.post(
+            "/api/log-visit",
+            json={"name": "Kofi", "subject": "maths"},
+            environ_base={"REMOTE_ADDR": "203.0.113.8"},
+        )
+        self.assertEqual(response.status_code, 201)
+        with closing(sqlite3.connect(self.app.config["DATABASE"])) as connection:
+            address = connection.execute(
+                "SELECT ip_address FROM visits WHERE id = ?",
+                (response.get_json()["id"],),
+            ).fetchone()[0]
+        self.assertEqual(address, "203.0.113.8")
+
+        invalid = self.client.post(
+            "/api/log-visit",
+            json={"name": "Kofi", "score": 11},
+        )
+        self.assertEqual(invalid.status_code, 400)
+
+    def test_admin_requires_password_and_filters_visits(self):
+        self.client.post(
+            "/api/log-visit",
+            json={"name": "<Ama>", "subject": "rme", "score": 9},
+        )
+        unauthorized = self.client.get("/admin")
+        self.assertEqual(unauthorized.status_code, 401)
+        self.assertIn("Basic", unauthorized.headers["WWW-Authenticate"])
+
+        response = self.client.get(
+            "/admin?name=Ama&subject=rme",
+            headers={"Authorization": "Basic YWRtaW46dGVzdC1hZG1pbi1wYXNzd29yZA=="},
+        )
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("&lt;Ama&gt;", html)
+        self.assertIn("RME", html)
+        self.assertIn("Search by name", html)
 
     def test_all_six_subjects_have_twenty_questions_and_serve_ten_per_quiz(self):
         subjects = self.client.get("/api/subjects").get_json()
