@@ -25,6 +25,10 @@ class QuizAppTests(unittest.TestCase):
             html,
         )
         self.assertIn(
+            '<meta name="google-site-verification" content="ZJOqpO6i2tgK9EQI4Z_-PBwO1reVfbmUZeDOlQnw4Gg" />',
+            html,
+        )
+        self.assertIn(
             'name="description" content="Practice free WAEC BECE past questions for Maths, English, Science, Social, ICT, RME. Free quiz for Ghana students."',
             html,
         )
